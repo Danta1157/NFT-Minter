@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BlockBase NFT Minter</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: system-ui, sans-serif; background: #0f0f0f; color: #ddd;
+               max-width: 680px; margin: 0 auto; padding: 2rem 1rem; }
+        h1   { font-size: 1.4rem; margin-bottom: 0.25rem; }
+        .sub { color: #666; font-size: 0.85rem; margin-bottom: 2rem; }
+        .card    { background: #161616; border: 1px solid #2a2a2a;
+                   border-radius: 10px; padding: 1.4rem; margin: 1rem 0; }
+        .card h2 { margin: 0 0 1rem; font-size: 1rem; color: #eee; }
+        button   { background: #7c3aed; color: #fff; border: none; border-radius: 6px;
+                   padding: 0.55rem 1.2rem; cursor: pointer; font-size: 0.85rem;
+                   margin-top: 0.5rem; }
+        button:disabled { background: #222; color: #555; cursor: not-allowed; }
+        input    { width: 100%; padding: 0.5rem 0.75rem; background: #111;
+                   border: 1px solid #333; border-radius: 6px; color: #ddd;
+                   font-size: 0.85rem; margin-top: 0.5rem; }
+        .nft-grid  { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px,1fr));
+                     gap: 0.75rem; margin-top: 1rem; }
+        .nft-card  { background: #0d0d0d; border: 1px solid #2a2a2a;
+                     border-radius: 8px; padding: 1rem; text-align: center; }
+        .nft-id    { font-size: 2rem; margin-bottom: 0.25rem; }
+        .nft-name  { font-size: 0.8rem; font-weight: 600; color: #eee;
+                     word-break: break-word; }
+        .nft-date  { font-size: 0.7rem; color: #555; margin-top: 0.25rem; }
+        #status    { font-size: 0.82rem; color: #888; margin-top: 0.75rem;
+                     min-height: 1.2em; }
+        #status.err { color: #f87171; }
+        #status.ok  { color: #4ade80; }
+        .addr  { font-size: 0.75rem; font-family: monospace; color: #555;
+                 word-break: break-all; }
+        .stats { display: flex; gap: 1.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
+        .stats span  { font-size: 0.8rem; color: #666; }
+        .stats strong { color: #ddd; }
+    </style>
+</head>
+<body>
+    <h1>BlockBase NFT Minter</h1>
+    <p class="sub">Mint a uniquely named NFT on the Sepolia testnet.</p>
+
+    <div class="card">
+        <h2>Wallet</h2>
+        <button id="connectBtn" onclick="connectWallet()">Connect MetaMask</button>
+        <p class="addr" id="walletAddr">Not connected</p>
+        <div class="stats">
+            <span>Total minted: <strong id="totalSupply">&mdash;</strong></span>
+            <span>Mint price: <strong id="mintPrice">&mdash;</strong></span>
+            <span>Remaining: <strong id="remainingSupply">&mdash;</strong></span>
+        </div>
+        
+        <div id="ownerActions" style="display: none; margin-top: 1rem; padding-top: 1rem; border-top: 1px dashed #333;">
+            <p style="margin: 0 0 0.5rem; font-size: 0.8rem; color: #a78bfa; font-weight: bold;">Owner Controls</p>
+            <button id="withdrawBtn" onclick="withdrawFunds()" style="background: #10b981;">Withdraw Contract Balance</button>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Mint an NFT</h2>
+        <input type="text" id="nftName" placeholder="Give your NFT a name (max 64 chars)" maxlength="64" />
+        <button onclick="mintNFT()">Mint NFT</button>
+        <p id="status"></p>
+    </div>
+
+    <div class="card">
+        <h2>Transfer an NFT</h2>
+        <input type="text" id="transferRecipient" placeholder="Recipient Address (0x...)" />
+        <input type="number" id="transferTokenId" placeholder="Token ID (e.g., 0, 1, 2)" min="0" step="1" />
+        <button id="transferBtn" onclick="transferNFT()">Transfer NFT</button>
+    </div>
+
+    <div class="card">
+        <h2>Your Collection</h2>
+        <div class="nft-grid" id="gallery">
+            <p style="color:#555;font-size:0.85rem;grid-column:1/-1">
+                Connect your wallet to see your NFTs.
+            </p>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Recent Mints</h2>
+        <div class="nft-grid" id="globalGallery">
+            <p style="color: #555; font-size: 0.85rem; grid-column: 1/-1;">
+                Connect your wallet to see recent global activity.
+            </p>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/ethers@5.7.2/dist/ethers.umd.min.js"></script>
+    <script>
+        const CONTRACT_ADDRESS = "0x02e778085E055833b2A15Df2175639c5706a8A0F";
+        
+        const ABI = [
+            "function maxSupply() view returns (uint256)",
+            "function safeTransferFrom(address from, address to, uint256 tokenId)",
+            "function owner() view returns (address)",
+            "function withdraw()",
+            "function nextTokenId() view returns (uint256)",
+            "function mintPrice() view returns (uint256)",
+            "function mint(string name) payable",
+            "function getOwnedTokens(address owner) view returns (uint256[])",
+            "function getTokenData(uint256 tokenId) view returns (string name, address tokenOwner, uint256 mintedAt)",
+            "event Minted(address indexed to, uint256 indexed tokenId, string name)"
+        ];
+
+        let provider, signer, contract, userAddress;
+
+        async function connectWallet() {
+            if (!window.ethereum) { setStatus("MetaMask not found.", "err"); return; }
+            provider = new ethers.providers.Web3Provider(window.ethereum);
+            await provider.send("eth_requestAccounts", []);
+            const network = await provider.getNetwork();
+            if (network.chainId !== 11155111) {
+                setStatus("Switch MetaMask to Sepolia.", "err"); return;
+            }
+            signer      = provider.getSigner();
+            userAddress = await signer.getAddress();
+            contract    = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+
+            document.getElementById("connectBtn").textContent = "Connected";
+            document.getElementById("connectBtn").disabled    = true;
+            document.getElementById("walletAddr").textContent = userAddress;
+
+            await loadData();
+            
+            contract.on("Minted", async (to, tokenId, name) => {
+                console.log(`Token #${tokenId} minted by ${to}`);
+                await loadData();
+            });
+        }
+
+        async function loadData() {
+            const [supply, price, contractOwner, maxSupplyVal] = await Promise.all([
+                contract.nextTokenId(),
+                contract.mintPrice(),
+                contract.owner(),
+                contract.maxSupply()
+            ]);
+
+            const totalMinted = supply.toNumber();
+            const maxCap = maxSupplyVal.toNumber();
+            const remaining = maxCap - totalMinted;
+
+            document.getElementById("totalSupply").textContent = `${totalMinted} / ${maxCap}`;
+            document.getElementById("mintPrice").textContent = ethers.utils.formatEther(price) + " ETH";
+
+            const remainingEl = document.getElementById("remainingSupply");
+            remainingEl.textContent = remaining;
+
+            if (remaining === 0) {
+                remainingEl.style.color = "#f87171";
+                remainingEl.textContent = "SOLD OUT";
+            } else {
+                remainingEl.style.color = "#4ade80";
+            }
+
+            const ownerActionsDiv = document.getElementById("ownerActions");
+            if (userAddress.toLowerCase() === contractOwner.toLowerCase()) {
+                ownerActionsDiv.style.display = "block";
+            } else {
+                ownerActionsDiv.style.display = "none";
+            }
+
+            await Promise.all([
+                loadGallery(),
+                loadGlobalGallery() 
+            ]);
+        }
+
+        async function loadGallery() {
+            const tokenIds = await contract.getOwnedTokens(userAddress);
+            const gallery  = document.getElementById("gallery");
+            if (tokenIds.length === 0) {
+                gallery.innerHTML =
+                    "<p style='color:#555;font-size:0.85rem;grid-column:1/-1'>" +
+                    "You haven't minted any NFTs yet.</p>";
+                return;
+            }
+            const details = await Promise.all(
+                tokenIds.map(id => contract.getTokenData(id))
+            );
+            gallery.innerHTML = tokenIds.map((id, i) => {
+                const date = new Date(
+                    details[i].mintedAt.toNumber() * 1000
+                ).toLocaleDateString();
+                return (
+                    `<div class="nft-card">` +
+                    `  <div class="nft-id">#${id}</div>` +
+                    `  <div class="nft-name">${details[i].name}</div>` +
+                    `  <div class="nft-date">${date}</div>` +
+                    `</div>`
+                );
+            }).join("");
+        }
+
+        async function mintNFT() {
+            const nameInput = document.getElementById("nftName"); // Fixed missing declaration
+            const name = nameInput.value.trim();
+            if (!name)     { setStatus("Enter a name.", "err"); return; }
+            if (!contract) { setStatus("Connect your wallet first.", "err"); return; }
+            
+            try {
+                const price = await contract.mintPrice();
+
+                setStatus("Confirm transaction in MetaMask...", "");
+                const tx = await contract.mint(name, {value: price});
+
+                setStatus("Processing block transaction verification...", "");
+                const receipt = await tx.wait();
+
+                const event = receipt.events?.find(e => e.event === "Minted");
+                const tokenId = event ? event.args.tokenId.toString() : "?";
+
+                setStatus(`Successfully minted NFT #${tokenId}!`, "ok"); // Fixed string backtick interpolation
+                nameInput.value = "";
+
+                await loadData();
+            } catch (err) {
+                console.error(err);
+                setStatus(err.reason || err.message, "err");
+            }
+        }
+
+        function setStatus(msg, type) {
+            const el = document.getElementById("status");
+            el.textContent = msg;
+            el.className   = type;
+        }
+
+        async function loadGlobalGallery() {
+            const globalGallery = document.getElementById("globalGallery");
+            if (!contract) return;
+
+            try {
+                const filter = contract.filters.Minted();
+                const events = await contract.queryFilter(filter, 0, "latest");
+
+                if (events.length === 0) {
+                    globalGallery.innerHTML = 
+                        "<p style='color:#555;font-size:0.85rem;grid-column:1/-1'>" +
+                        "No NFTs have been minted globally yet.</p>";
+                    return;
+                }
+
+                const recentEvents = events.reverse().slice(0, 10);
+
+                const detailedCards = await Promise.all(
+                    recentEvents.map(async (ev) => {
+                        const tokenId = ev.args.tokenId.toString();
+                        const name = ev.args.name;
+                        const minter = ev.args.to;
+                        
+                        const block = await provider.getBlock(ev.blockNumber);
+                        const date = new Date(block.timestamp * 1000).toLocaleDateString();
+                        const shortMinter = minter.slice(0, 6) + "..." + minter.slice(-4);
+
+                        return (
+                            `<div class="nft-card" style="border-color: #7c3aed;">` +
+                            `  <div class="nft-id">#${tokenId}</div>` +
+                            `  <div class="nft-name">${name}</div>` +
+                            `  <div class="nft-date">By: ${shortMinter}</div>` +
+                            `  <div class="nft-date">${date}</div>` +
+                            `</div>`
+                        );
+                    })
+                );
+
+                globalGallery.innerHTML = detailedCards.join("");
+            } catch (err) {
+                console.error("Global gallery error:", err);
+                globalGallery.innerHTML = `<p style="color:#f87171;font-size:0.85rem;">Failed to load global feed.</p>`;
+            }
+        }
+
+        async function withdrawFunds() {
+            const withdrawBtn = document.getElementById("withdrawBtn");
+            if (!contract) return;
+
+            try {
+                setStatus("Initiating withdrawal request...", "");
+                withdrawBtn.disabled = true;
+
+                const tx = await contract.withdraw();
+                setStatus("Withdrawal pending on-chain confirmation...", "");
+                
+                await tx.wait();
+                setStatus("Funds successfully pulled to your wallet!", "ok");
+            } catch (err) {
+                console.error(err);
+                setStatus(err.reason || err.message || "Withdrawal failed.", "err");
+            } finally {
+                withdrawBtn.disabled = false;
+            }
+        }
+
+        async function transferNFT() {
+            const recipientInput = document.getElementById("transferRecipient");
+            const tokenIdInput = document.getElementById("transferTokenId");
+            const transferBtn = document.getElementById("transferBtn");
+
+            const toAddress = recipientInput.value.trim();
+            const tokenId = tokenIdInput.value.trim();
+
+            if (!contract) { setStatus("Connect your wallet first.", "err"); return; }
+            if (!ethers.utils.isAddress(toAddress)) { setStatus("Please enter a valid Ethereum address.", "err"); return; }
+            if (tokenId === "") { setStatus("Please enter a Token ID.", "err"); return; }
+
+            try {
+                setStatus("Verifying token ownership...", "");
+                transferBtn.disabled = true;
+
+                if (toAddress.toLowerCase() === userAddress.toLowerCase()) {
+                    throw new Error("You cannot transfer an NFT to yourself.");
+                }
+
+                setStatus("Please confirm the transfer transaction in MetaMask...", "");
+                
+                const tx = await contract["safeTransferFrom(address,address,uint256)"](
+                    userAddress,
+                    toAddress,
+                    tokenId
+                );
+
+                setStatus("Transfer pending. Waiting for block confirmation...", "");
+                await tx.wait();
+
+                setStatus(`Successfully transferred Token #${tokenId} to ${toAddress.slice(0,6)}...${toAddress.slice(-4)}!`, "ok");
+                
+                recipientInput.value = "";
+                tokenIdInput.value = "";
+
+                await loadData();
+            } catch (err) {
+                console.error(err);
+                setStatus(err.data?.message || err.reason || err.message || "Transfer failed.", "err");
+            } finally {
+                transferBtn.disabled = false;
+            }
+        }
+    </script>
+</body>
+</html>
